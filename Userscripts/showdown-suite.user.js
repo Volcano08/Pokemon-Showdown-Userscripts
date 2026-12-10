@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Showdown Suite (Merged)
 // @namespace    showdown-qol-suite
-// @version      1.5.15
+// @version      1.5.19
 // @description  All-in-one: custom music player, QoL shortcuts/avatar/room filter, teambuilder folders, battle/replay/OTS tools, OTS Pokepaste export modifier, adjustable text size, rainbow menu buttons.
 // @author       Volcano08
 // @match        https://play.pokemonshowdown.com/*
@@ -238,6 +238,9 @@
 			if ((isInActiveBattle() || isInActiveBattleNewClient()) && win.__cmActiveAudio) {
 				win.__cmCurrentTrack = url;
 				win.__cmActiveAudio.src = url;
+				// Note the new song on the element too - the music code
+				// reads it to tell which song is playing.
+				win.__cmActiveAudio.__cmTrack = url;
 				win.__cmActiveAudio.currentTime = 0;
 				if (win.__cmGetVolume) win.__cmActiveAudio.volume = win.__cmGetVolume();
 				win.__cmActiveAudio.play().catch(function () {});
@@ -630,6 +633,22 @@
 			// template string executes in that real page context, so bare
 			// BattleSound/window references in here are correct as
 			// written and don't need win. prefixing themselves.
+			//
+			// Showdown only lets one battle's music play at a time: every
+			// battle's music sits in BattleSound.bgm, and the oldest one
+			// that wants to play gets the speakers. Custom tracks never go
+			// in that list, so cmSounds and cmUpdate() below apply the same
+			// rule to them. Without this, two open battles play two songs
+			// over each other. window.__cmActiveAudio follows whichever
+			// track is actually playing, so the picker's Play/Loop buttons
+			// switch that one.
+			//
+			// loadBgm's 4th argument (replaceBGM) is the music being
+			// replaced. Showdown passes it when it swaps a battle's music
+			// for a special theme (a Koffing nicknamed Dogars, a team with
+			// two Ludicolo, official tournament battles). With custom music
+			// on, the song that's already playing just keeps going instead
+			// of a second one starting on top of it.
 			win.eval(
 				"const origLoadBgm = BattleSound.loadBgm.bind(BattleSound);\n" +
 				"const getVolume = () => {\n" +
@@ -638,58 +657,60 @@
 				"};\n" +
 				"window.__cmGetVolume = getVolume;\n" +
 				"\n" +
+				"const cmSounds = [];\n" +
+				"const cmRefreshActive = () => {\n" +
+				"    const s = cmSounds.find(x => x.actuallyPlaying) || cmSounds.find(x => x.wantsToPlay) || cmSounds[cmSounds.length - 1];\n" +
+				"    window.__cmActiveAudio = s ? s.audio : null;\n" +
+				"};\n" +
+				"const cmUpdate = (retry) => {\n" +
+				"    const current = cmSounds.find(s => s.wantsToPlay) || null;\n" +
+				"    for (const s of cmSounds) {\n" +
+				"        if (s === current) continue;\n" +
+				"        if (s.actuallyPlaying || (current && !s.audio.paused)) s.halt();\n" +
+				"    }\n" +
+				"    if (current && (!current.actuallyPlaying || current.audio.paused)) current.start(retry);\n" +
+				"    cmRefreshActive();\n" +
+				"};\n" +
+				"\n" +
 				"const createAudioSound = function(url) {\n" +
 				"    const buildAudio = (trackUrl) => {\n" +
 				"        const a = new Audio(trackUrl);\n" +
 				"        a.loop = false;\n" +
 				"        a.volume = getVolume();\n" +
 				"        a.crossOrigin = 'anonymous';\n" +
-				"        window.__cmActiveAudio = a;\n" +
+				"        a.__cmTrack = trackUrl;\n" +
+				"        a.addEventListener('ended', () => {\n" +
+				"            const nextTrack = window.__cmPickTrack();\n" +
+				"            if (!nextTrack) return;\n" +
+				"            a.src = nextTrack;\n" +
+				"            a.__cmTrack = nextTrack;\n" +
+				"            a.volume = getVolume();\n" +
+				"            a.play().catch(() => {});\n" +
+				"        });\n" +
 				"        return a;\n" +
 				"    };\n" +
 				"\n" +
-				"    let audio = buildAudio(url);\n" +
-				"\n" +
-				"    audio.addEventListener('ended', () => {\n" +
-				"        const nextTrack = window.__cmPickTrack();\n" +
-				"        if (!nextTrack) return;\n" +
-				"        audio.src = nextTrack;\n" +
-				"        audio.volume = getVolume();\n" +
-				"        audio.play().catch(() => {});\n" +
-				"    });\n" +
-				"\n" +
-				"    const syncVolume = () => { if (audio) audio.volume = getVolume(); };\n" +
-				"    const volInterval = setInterval(syncVolume, 500);\n" +
-				"\n" +
-				"    const retryOnInteraction = () => {\n" +
-				"        audio.play().catch(() => {});\n" +
-				"        document.removeEventListener('click', retryOnInteraction);\n" +
-				"        document.removeEventListener('keydown', retryOnInteraction);\n" +
-				"    };\n" +
-				"\n" +
-				"    return {\n" +
-				"        audio: audio, position: 0, paused: true, volume: 30,\n" +
+				"    const sound = {\n" +
+				"        audio: buildAudio(url), position: 0, paused: true, volume: 30,\n" +
+				"        isCustomMusic: true, wantsToPlay: false, actuallyPlaying: false,\n" +
 				"        ensureAudio: function(forceNew) {\n" +
 				"            if (!this.audio || forceNew || !this.audio.src) {\n" +
 				"                try { if (this.audio) this.audio.pause(); } catch(e) {}\n" +
 				"                const nt = window.__cmPickTrack();\n" +
 				"                if (!nt) return this.audio;\n" +
 				"                this.audio = buildAudio(nt);\n" +
-				"                this.audio.addEventListener('ended', () => {\n" +
-				"                    const nextTrack = window.__cmPickTrack();\n" +
-				"                    if (!nextTrack) return;\n" +
-				"                    this.audio.src = nextTrack;\n" +
-				"                    this.audio.volume = getVolume();\n" +
-				"                    this.audio.play().catch(() => {});\n" +
-				"                });\n" +
+				"                cmRefreshActive();\n" +
 				"            }\n" +
 				"            return this.audio;\n" +
 				"        },\n" +
-				"        play: function() {\n" +
+				"        start: function(retry) {\n" +
+				"            this.actuallyPlaying = true;\n" +
+				"            if (this.audio.__cmTrack) window.__cmCurrentTrack = this.audio.__cmTrack;\n" +
 				"            this.audio.volume = getVolume();\n" +
 				"            const p = this.audio.play();\n" +
 				"            if (p && typeof p.then === 'function') {\n" +
-				"                p.then(() => { this.paused = false; }).catch(() => {\n" +
+				"                p.then(() => { if (this.actuallyPlaying) this.paused = false; }).catch(() => {\n" +
+				"                    if (!retry || !this.actuallyPlaying) return;\n" +
 				"                    const r = this.ensureAudio(true);\n" +
 				"                    r.play().catch(() => {\n" +
 				"                        document.addEventListener('click', retryOnInteraction, { once: true });\n" +
@@ -698,31 +719,63 @@
 				"                });\n" +
 				"            }\n" +
 				"        },\n" +
-				"        pause: function() { this.audio.pause(); this.paused = true; },\n" +
-				"        stop: function() { this.audio.pause(); this.audio.currentTime = 0; this.paused = true; this.position = 0; },\n" +
-				"        destroy: function() {\n" +
+				"        halt: function() {\n" +
+				"            this.actuallyPlaying = false;\n" +
 				"            try { this.audio.pause(); } catch(e) {}\n" +
-				"            clearInterval(volInterval);\n" +
-				"            this.paused = true; this.position = 0;\n" +
+				"            this.paused = true;\n" +
 				"        },\n" +
-				"        resume: function() {\n" +
-				"            this.audio.volume = getVolume();\n" +
-				"            const p = this.audio.play();\n" +
-				"            if (p && typeof p.then === 'function') p.then(() => { this.paused = false; }).catch(() => {});\n" +
+				"        play: function() { this.wantsToPlay = true; cmUpdate(true); },\n" +
+				"        resume: function() { this.wantsToPlay = true; cmUpdate(false); },\n" +
+				"        pause: function() { this.wantsToPlay = false; this.halt(); cmUpdate(false); },\n" +
+				"        stop: function() {\n" +
+				"            this.wantsToPlay = false;\n" +
+				"            this.halt();\n" +
+				"            try { this.audio.currentTime = 0; } catch(e) {}\n" +
+				"            this.position = 0;\n" +
+				"            cmUpdate(false);\n" +
+				"        },\n" +
+				"        destroy: function() {\n" +
+				"            this.wantsToPlay = false;\n" +
+				"            this.halt();\n" +
+				"            clearInterval(volInterval);\n" +
+				"            this.position = 0;\n" +
+				"            const i = cmSounds.indexOf(this);\n" +
+				"            if (i >= 0) cmSounds.splice(i, 1);\n" +
+				"            cmUpdate(false);\n" +
 				"        },\n" +
 				"        setPosition: function(pos) { this.position = pos; try { this.audio.currentTime = pos / 1000; } catch(e) {} },\n" +
 				"        onposition: function(pos, cb) {\n" +
 				"            const i = setInterval(() => { if (this.audio.currentTime * 1000 >= pos) { clearInterval(i); cb.call(this, pos); } }, 100);\n" +
 				"        }\n" +
 				"    };\n" +
+				"\n" +
+				"    const volInterval = setInterval(() => { if (sound.audio) sound.audio.volume = getVolume(); }, 500);\n" +
+				"\n" +
+				"    const retryOnInteraction = () => {\n" +
+				"        document.removeEventListener('click', retryOnInteraction);\n" +
+				"        document.removeEventListener('keydown', retryOnInteraction);\n" +
+				"        if (sound.actuallyPlaying) sound.audio.play().catch(() => {});\n" +
+				"    };\n" +
+				"\n" +
+				"    cmSounds.push(sound);\n" +
+				"    return sound;\n" +
 				"};\n" +
 				"\n" +
-				"BattleSound.loadBgm = function(url, loopstart, loopend) {\n" +
+				"BattleSound.loadBgm = function(url, loopstart, loopend, replaceBGM) {\n" +
 				"    this.bgmCache = this.bgmCache || {};\n" +
+				"    if (replaceBGM && replaceBGM.isCustomMusic) return replaceBGM;\n" +
 				"    const track = window.__cmPickTrack();\n" +
-				"    if (!track) return this.bgmCache[url] = origLoadBgm(url, loopstart, loopend);\n" +
-				"    this.bgmCache[url] = createAudioSound(track);\n" +
-				"    return this.bgmCache[url];\n" +
+				"    if (!track) return this.bgmCache[url] = origLoadBgm(url, loopstart, loopend, replaceBGM);\n" +
+				"    if (replaceBGM) {\n" +
+				"        try { replaceBGM.stop(); } catch(e) {}\n" +
+				"        if (typeof this.deleteBgm === 'function') this.deleteBgm(replaceBGM);\n" +
+				"    }\n" +
+				"    const sound = createAudioSound(track);\n" +
+				"    const playing = cmSounds.find(s => s.actuallyPlaying);\n" +
+				"    if (playing && playing.audio.__cmTrack) window.__cmCurrentTrack = playing.audio.__cmTrack;\n" +
+				"    cmRefreshActive();\n" +
+				"    this.bgmCache[url] = sound;\n" +
+				"    return sound;\n" +
 				"};\n" +
 				"\n" +
 				"BattleSound.__customMusicApplied = true;\n"
@@ -2333,7 +2386,7 @@
 					sourceEl: anchorEl,
 					callback: function (name) {
 						if (!name) return;
-						name = name.replace(/^\/+|\/+$/, '').replace(/\/+/g, '/').trim();
+						name = name.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/').trim();
 						if (!name) return;
 						moveToFolder(team, name);
 					},
@@ -2454,7 +2507,9 @@
 					return entry;
 				});
 				var formatId = (tbRoom.curTeam && tbRoom.curTeam.format) || '';
-				var regMatch = /reg([a-z]+)$/i.exec(formatId);
+				// Bo3 format IDs end in "bo3" after the regulation letters
+				// (e.g. gen9championsvgc2026regmdbo3), so drop that first.
+				var regMatch = /reg([a-z]+)$/i.exec(formatId.replace(/bo3$/i, ''));
 				var regulation = regMatch ? 'Regulation Set ' + regMatch[1].toUpperCase().split('').join('-') : '';
 
 				// Confirmed required: omitting date_range entirely was
@@ -2868,20 +2923,96 @@
 			return null;
 		}
 
+		// Folder header key: the folder name, plus whether it's pinned
+		// (a pinned folder's header has an extra pin icon).
+		function groupKey(folderName) {
+			return folderName + (isPinned(folderName) ? '|pinned' : '');
+		}
+
+		// A team row's place in Showdown's own list order.
+		function teamIndex(li) {
+			var n = parseInt(li.getAttribute('data-teamindex'), 10);
+			return isNaN(n) ? Infinity : n;
+		}
+
+		function anyTeamInFolder() {
+			return win.PS.teams.list.some(function (team) { return team && team.folder; });
+		}
+
+		// True when the team list already shows exactly this grouping:
+		// each folder header followed by its teams, then "No Folder" and
+		// the teams without one. Other rows Showdown adds before or after
+		// the groups (the spacer, "Paste copy here", "Undo delete") are fine.
+		function isTeamListGrouped(teamlist, orderedFolders, byFolder, unfoldered) {
+			var expected = [];
+			orderedFolders.forEach(function (folderName) {
+				expected.push('folder:' + groupKey(folderName));
+				(byFolder[folderName] || []).forEach(function (it) { expected.push(it.li); });
+			});
+			if (unfoldered.length && orderedFolders.length) expected.push('nofolder');
+			unfoldered.forEach(function (it) { expected.push(it.li); });
+
+			var i = 0;
+			for (var node = teamlist.firstElementChild; node; node = node.nextElementSibling) {
+				var entry;
+				if (node.classList.contains('ps-folder-group-header')) entry = 'folder:' + node.getAttribute('data-qol2-group');
+				else if (node.classList.contains('ps-nofolder-header')) entry = 'nofolder';
+				else if (node.hasAttribute('data-teamkey')) entry = node;
+				else {
+					// Any other row in the middle of the groups means
+					// they're out of order.
+					if (i > 0 && i < expected.length) return false;
+					continue;
+				}
+				if (entry !== expected[i]) return false;
+				i++;
+			}
+			return i === expected.length;
+		}
+
+		// Showdown's team list draws 50 teams at a time and adds more as
+		// you scroll, so the rest would never get grouped (and the groups
+		// ended up below a big blank gap). This raises its limit to every
+		// team - the same thing Showdown does itself while you drag a team -
+		// and groups the list again once the rest is drawn. It goes through
+		// the room's __view, Showdown's debug link to the panel; without it
+		// this returns false and the teams already drawn still get grouped.
+		function renderWholeTeamList() {
+			var room = getOverviewRoom();
+			var view = room && room.__view;
+			if (!view || typeof view.forceUpdate !== 'function') return false;
+			if (typeof view.teamRenderLimit !== 'number' || typeof view.teamRowCount !== 'number') return false;
+			if (view.teamRenderLimit >= view.teamRowCount) return false;
+			view.teamRenderLimit = view.teamRowCount;
+			view.forceUpdate(function () {
+				try {
+					enhanceTeamListNew();
+				} catch (err) {
+					console.error('[Showdown Suite / Move to Folder, new client] regroup after full render failed:', err);
+				}
+			});
+			return true;
+		}
+
 		function enhanceTeamListNew() {
 			var teampane = getVisibleTeampane();
 			if (!teampane) return;
 			var teamlist = teampane.querySelector('ul.teamlist');
 			if (!teamlist) return;
 
-			teamlist.querySelectorAll('.ps-folder-group-header, .ps-nofolder-header').forEach(function (h) { h.parentNode.removeChild(h); });
+			// Takes this script's folder headers back out. Only done when the
+			// list is about to be rebuilt or shouldn't be grouped at all, so
+			// an already-grouped list is left alone (see isTeamListGrouped()).
+			function removeGroupHeaders() {
+				teamlist.querySelectorAll('.ps-folder-group-header, .ps-nofolder-header').forEach(function (h) { h.parentNode.removeChild(h); });
+			}
 
 			var room = getOverviewRoom();
 			var curFolder = (room && room.curFolder) || '';
 			// Only regroup the flat "all teams" view (curFolder === '')
 			// with folder-divider headers - a single open folder/format
 			// is already exactly what Showdown itself chose to show.
-			if (curFolder !== '') return;
+			if (curFolder !== '') { removeGroupHeaders(); return; }
 
 			function navigateTo(folderValue) {
 				var r = getOverviewRoom();
@@ -2898,10 +3029,20 @@
 				if (!team) return;
 				items.push({ li: li, teamFolder: team.folder || '' });
 			});
+			// Group in Showdown's own order (each row's data-teamindex), not
+			// the order the rows happen to sit in right now: when Showdown
+			// redraws, it only moves the rows it has to, which can leave a
+			// mix of its order and this grouping.
+			var lastTeamRow = items.length ? items[items.length - 1].li : null;
+			items.sort(function (a, b) { return teamIndex(a.li) - teamIndex(b.li); });
 
 			var unfoldered = items.filter(function (it) { return !it.teamFolder; });
 			var foldered = items.filter(function (it) { return it.teamFolder; });
-			if (!foldered.length) return; // nothing to group - leave Showdown's own order alone
+			// Only the first 50 teams are drawn at first (see
+			// renderWholeTeamList()). If any team is in a folder, have the
+			// rest drawn too; this runs again once they are.
+			if (teamlist.querySelector('li.teamlist-spacer') && anyTeamInFolder() && renderWholeTeamList()) return;
+			if (!foldered.length) { removeGroupHeaders(); return; } // nothing to group - leave Showdown's own order alone
 
 			var byFolder = {}, folderOrder = [];
 			foldered.forEach(function (it) {
@@ -2931,12 +3072,25 @@
 				orderedFolders = orderedFolders.concat(pinnedChildren[p]);
 			});
 			orderedFolders = orderedFolders.concat(others);
+			// A folder comes up twice when one pinned folder sits inside
+			// another pinned folder. Keep only its last spot - that's where
+			// its teams ended up anyway - so no empty header is left behind.
+			orderedFolders = orderedFolders.filter(function (f, i) { return orderedFolders.lastIndexOf(f) === i; });
+
+			// Leave the list alone when it's already grouped this way, so the
+			// twice-a-second check doesn't keep rebuilding a long list.
+			if (isTeamListGrouped(teamlist, orderedFolders, byFolder, unfoldered)) return;
+			removeGroupHeaders();
+			// The groups go back where the teams were: above Showdown's
+			// spacer and "Paste copy here" row, not below them.
+			var anchor = lastTeamRow.nextSibling;
 
 			var frag = document.createDocumentFragment();
 			orderedFolders.forEach(function (folderName) {
 				var depth = folderDepth(folderName);
 				var header = document.createElement('li');
 				header.className = 'ps-folder-group-header';
+				header.setAttribute('data-qol2-group', groupKey(folderName));
 				header.style.cssText = 'list-style:none;padding:4px 8px 2px ' + (8 + depth * 12) + 'px;color:#9ab;font-size:9pt;border-top:1px solid rgba(255,255,255,.08);margin-top:4px;cursor:pointer;';
 				header.innerHTML = '<i class="fa fa-folder-o" style="margin-right:4px;"></i>' + esc(folderDisplayName(folderName));
 				if (depth > 0) {
@@ -2960,7 +3114,7 @@
 				frag.appendChild(noFolderLabel);
 			}
 			unfoldered.forEach(function (it) { frag.appendChild(it.li); });
-			teamlist.appendChild(frag);
+			teamlist.insertBefore(frag, anchor);
 		}
 
 		// ─── pin button next to Rename/Remove in an open folder's <h2> ───
@@ -3350,7 +3504,7 @@
 				closeDropdown();
 				win.PS.prompt('Folder name (use / for subfolders, e.g. VGC/2026):', { okButton: 'Move to folder', parentElem: anchorEl }).then(function (name) {
 					if (!name) return;
-					name = name.replace(/^\/+|\/+$/, '').replace(/\/+/g, '/').trim();
+					name = name.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/').trim();
 					if (!name) return;
 					moveToFolder(team, name);
 				});
@@ -3420,7 +3574,9 @@
 					return entry;
 				});
 				var formatId = t.format || '';
-				var regMatch = /reg([a-z]+)$/i.exec(formatId);
+				// Bo3 format IDs end in "bo3" after the regulation letters
+				// (e.g. gen9championsvgc2026regmdbo3), so drop that first.
+				var regMatch = /reg([a-z]+)$/i.exec(formatId.replace(/bo3$/i, ''));
 				var regulation = regMatch ? 'Regulation Set ' + regMatch[1].toUpperCase().split('').join('-') : '';
 				function toDateStr(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 				var today = new Date(); var twoWeeksAgo = new Date(today); twoWeeksAgo.setDate(today.getDate() - 14);
@@ -3512,52 +3668,6 @@
 	(function () {
 		var STAT_NAMES = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 		var COMPARISON_OPS = ['>=', '<=', '==', '=', '>', '<'];
-
-		// TEMPORARY DIAGNOSTIC - safe to remove once the "chip takes a
-		// second to appear" report is resolved. The first version of this
-		// watched the WHOLE page (subtree:true from document.documentElement)
-		// for any added node merely CONTAINING a .dexlist-filters
-		// descendant - in a busy chat room (hundreds of users, constant
-		// join/leave churn), that's far too broad: some unrelated, larger
-		// panel getting rebuilt elsewhere on the page can easily contain
-		// the already-rendered chip as a left-over descendant, which that
-		// check couldn't tell apart from the chip actually being newly
-		// created. That's what produced a bogus ~22-SECOND reading
-		// (confirmed impossible - Preact's own render scheduling is a
-		// same-tick microtask, not requestAnimationFrame or
-		// requestIdleCallback, per the bundled preact.min.js) instead of
-		// measuring the real thing. Fixed by watching only the exact
-		// .dexlist element the chip actually gets written into (found
-		// fresh relative to the input box, not the whole document), for a
-		// direct child being added (no subtree needed - updateDOM() in
-		// battle-searchresults.tsx writes the filter <li> straight into
-		// the UL via innerHTML, not nested in a wrapper) - and the
-		// observer is created fresh per commit and torn down right after
-		// it fires (or after 5s if it never does), so it can't accumulate
-		// stale state across searches either.
-		function watchForChipAppearing(inputEl, commitStart) {
-			if (typeof MutationObserver === 'undefined') return;
-			var editorRoot = inputEl.closest ? inputEl.closest('.team-focus-editor') : null;
-			var list = (editorRoot || document).querySelector('.dexlist');
-			if (!list) {
-				return;
-			}
-			var obs = new MutationObserver(function (mutations) {
-				for (var i = 0; i < mutations.length; i++) {
-					var added = mutations[i].addedNodes;
-					for (var j = 0; j < added.length; j++) {
-						var node = added[j];
-						if (node.nodeType === 1 && node.classList && node.classList.contains('dexlist-filters')) {
-							var now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-							obs.disconnect();
-							return;
-						}
-					}
-				}
-			});
-			obs.observe(list, { childList: true });
-			setTimeout(function () { obs.disconnect(); }, 5000);
-		}
 
 		// The real getQolPref/setQolPref live in the separate "Showdown
 		// Battle Update" section's own IIFE, which - unlike what was
@@ -3875,10 +3985,22 @@
 				liveSearch.results = matchingRows;
 				if (liveSearch.resultsComponent && typeof liveSearch.resultsComponent.forceUpdate === 'function') {
 					liveSearch.resultsComponent.forceUpdate();
-				} else {
 				}
 				return;
 			}
+		}
+
+		// On the new client the filter chip is drawn by the team editor's
+		// own form, under the search box (PSSearchResults.renderFilters()).
+		// The results list is told to hide filters, so redrawing just the
+		// list (resultsComponent.forceUpdate() above) leaves the chip
+		// missing until the next keypress or click redraws the form.
+		// editor.update() is how Showdown itself tells the editor to
+		// redraw, so the chip shows up straight away.
+		function refreshTeamEditor(liveSearch) {
+			var editor = win.editor;
+			if (!editor || editor.search !== liveSearch || typeof editor.update !== 'function') return;
+			editor.update();
 		}
 
 		// Showdown's own PSSearchResults component (battle-searchresults.tsx)
@@ -3900,9 +4022,10 @@
 		// search itself uses, so a committed advanced query renders
 		// pixel-for-pixel like a normal one:
 		//  - the filter chip comes from search.filters, a plain data array
-		//    PSSearchResults.renderFiltersHTML() reads directly and renders
-		//    itself (it's not a row inside results at all - confirmed in
-		//    battle-searchresults.tsx). addFilter() only ever accepts its
+		//    PSSearchResults.renderFilters() reads directly (it's not a row
+		//    inside results at all - confirmed in battle-searchresults.tsx;
+		//    the team editor draws it under the search box, see
+		//    refreshTeamEditor()). addFilter() only ever accepts its
 		//    own hardcoded native filter types (type/move/ability/egggroup/
 		//    tier for Pokemon search), so an 'advanced' entry is written to
 		//    search.filters directly instead; getSearchDisplayName() falls
@@ -3976,7 +4099,6 @@
 		}
 
 		function runSearch(inputEl, commitAsFilter) {
-			var __t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 			var query = inputEl.value;
 			if (!looksLikeAdvancedQuery(query)) {
 				return;
@@ -4062,11 +4184,11 @@
 				liveSearch.sortCol = null;
 				liveSearch.reverseSort = false;
 				inputEl.value = '';
-				watchForChipAppearing(inputEl, __t0);
 			}
-			var __tBeforeApply = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 			applyResultsToLiveSearch(liveSearch, newClientRows, query);
-			var __tAfterApply = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+			// The chip sits above the results list, not in it - see
+			// refreshTeamEditor().
+			if (commitAsFilter) refreshTeamEditor(liveSearch);
 		}
 
 		// ─── locating the right input/results-list on either client ───
@@ -4526,6 +4648,51 @@
 		function setQolPref(key, val) { var p = getQolPrefs(); p[key] = val; localStorage.setItem(PREFS_KEY, JSON.stringify(p)); }
 		function getQolPref(key, def) { var p = getQolPrefs(); return (key in p) ? p[key] : def; }
 
+		// ─── Damage calc choice ───
+		// Teambuilder Mode's background calc tab and the quick-links'
+		// Calc+Copy button both go to whichever calc is picked in the
+		// Teambuilder settings section - only one at a time. Calc+Copy's
+		// #qol2= data is read by that calc's own companion userscript:
+		// ncp-calc-auto-import.user.js or multicalc-auto-import.user.js.
+		var DAMAGE_CALCS = {
+			ncp: {
+				label: 'Nerd of Now',
+				phrase: 'the Nerd of Now damage calc',
+				url: 'https://nerd-of-now.github.io/NCP-VGC-Damage-Calculator/',
+				button: 'NCP Calc+Copy',
+				icon: 'https://favicon.im/nimbasacitypost.com'
+			},
+			multicalc: {
+				label: 'VGC Multi Calc',
+				phrase: 'VGC Multi Calc',
+				url: 'https://vgcmulticalc.com/team-vs-many',
+				button: 'Multi Calc+Copy',
+				// The Slowking from Multi Calc's own site header. It's a 96px
+				// sprite with lots of empty space around it, so it's drawn at
+				// 20px and pulled in 3px on every side: the same 14px slot as
+				// the other icons, with only the empty edges cut off.
+				icon: 'https://vgcmulticalc.com/assets/icons/slowking.png',
+				iconCss: 'width:20px;height:20px;margin:-3px;'
+			}
+		};
+		function getDamageCalcId() {
+			var id = getQolPref('damageCalc', 'ncp');
+			return Object.prototype.hasOwnProperty.call(DAMAGE_CALCS, id) ? id : 'ncp';
+		}
+		function getDamageCalc() { return DAMAGE_CALCS[getDamageCalcId()]; }
+		// Same markup in both clients' Teambuilder section. Radio inputs, so
+		// the browser itself keeps exactly one picked.
+		function damageCalcPickerHTML() {
+			var cur = getDamageCalcId();
+			return '<p style="margin:6px 0 2px;">Damage calc:</p>' +
+				'<div style="margin-left:16px;">' +
+				Object.keys(DAMAGE_CALCS).map(function (id) {
+					return '<p><label class="checkbox"><input type="radio" name="qol2-damagecalc" value="' + id + '"' + (id === cur ? ' checked' : '') + ' /> ' + DAMAGE_CALCS[id].label + '</label></p>';
+				}).join('') +
+				'<p style="color:#777;font-size:8pt;margin:2px 0 4px;">Teambuilder Mode and the Calc+Copy button open the calc you pick here. Calc+Copy only brings your Pokémon over if you\'ve installed that calc\'s companion script.</p>' +
+				'</div>';
+		}
+
 		// ─── OptionsPopup patch ───
 		function patchOptionsPopup() {
 			if (!win.OptionsPopup || OptionsPopup.prototype._qolPatched) return;
@@ -4609,6 +4776,7 @@
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-otsnature"' + (getQolPref('otsnature', true) ? ' checked' : '') + ' /> Include Nature in OTS Pokepaste export</label></p>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-advsearch"' + (getQolPref('advancedSearch', true) ? ' checked' : '') + ' /> Use advanced Teambuilder search (boolean logic, stat filters, Mega/Gmax)</label></p>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-hideillegal"' + (getQolPref('hideIllegalMons', false) ? ' checked' : '') + ' /> Hide Pokémon illegal in the current format from advanced search results</label></p>',
+					damageCalcPickerHTML(),
 					'</div>',
 				].join('')));
 
@@ -4628,6 +4796,11 @@
 				$el.find('input[name="qol2-hideillegal"]').on('change', function () {
 					setQolPref('hideIllegalMons', this.checked);
 				});
+				$el.find('input[name="qol2-damagecalc"]').on('change', function () {
+					if (!this.checked) return;
+					setDamageCalc(this.value);
+					$el.find('.qol2-tb-calcname').text(getDamageCalc().phrase);
+				});
 
 				$lastHr.before($([
 					'<hr /><p class="qol2-section-header" id="qol2-modes-header"><strong>Modes</strong><span class="qol2-section-chevron">&#9660;</span></p>',
@@ -4640,7 +4813,7 @@
 					'</div>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-tbmode"' + (tbActive ? ' checked' : '') + ' /> <strong>Teambuilder Mode</strong></label></p>',
 					'<div id="qol2-tb-opts" style="' + (tbActive ? '' : 'display:none;') + 'margin-left:16px;">',
-					'<p style="color:#777;font-size:8pt;margin:2px 0 4px;">Opens Teambuilder, MunchStats, and the Nerd of Now damage calc.</p>',
+					'<p style="color:#777;font-size:8pt;margin:2px 0 4px;">Opens Teambuilder, MunchStats, and <span class="qol2-tb-calcname">' + getDamageCalc().phrase + '</span>.</p>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-tb-away"' + (getQolPref('tb-away', false) ? ' checked' : '') + ' /> Set status to Away on start</label></p>',
 					'</div>',
 					'</div>',
@@ -4843,6 +5016,7 @@
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-otsnature"' + (getQolPref('otsnature', true) ? ' checked' : '') + ' /> Include Nature in OTS Pokepaste export</label></p>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-advsearch"' + (getQolPref('advancedSearch', true) ? ' checked' : '') + ' /> Use advanced Teambuilder search (boolean logic, stat filters, Mega/Gmax)</label></p>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-hideillegal"' + (getQolPref('hideIllegalMons', false) ? ' checked' : '') + ' /> Hide Pokémon illegal in the current format from advanced search results</label></p>',
+					damageCalcPickerHTML(),
 				].join('')) +
 				buildQolSectionHTML('modes', 'Modes', [
 					'<p><label class="checkbox"><input type="radio" name="qol2-mode" value="default"' + (modeVal === 'default' ? ' checked' : '') + ' /> <strong>Default Mode</strong></label></p>',
@@ -4853,7 +5027,7 @@
 					'</div>',
 					'<p><label class="checkbox"><input type="radio" name="qol2-mode" value="teambuilder"' + (modeVal === 'teambuilder' ? ' checked' : '') + ' /> <strong>Teambuilder Mode</strong></label></p>',
 					'<div id="qol2-tb-opts-new" style="margin-left:16px;' + (modeVal === 'teambuilder' ? '' : 'display:none;') + '">',
-					'<p style="color:#777;font-size:8pt;margin:2px 0 4px;">Opens Teambuilder, MunchStats, and the Nerd of Now damage calc.</p>',
+					'<p style="color:#777;font-size:8pt;margin:2px 0 4px;">Opens Teambuilder, MunchStats, and <span class="qol2-tb-calcname">' + getDamageCalc().phrase + '</span>.</p>',
 					'<p><label class="checkbox"><input type="checkbox" name="qol2-tb-away"' + (getQolPref('tb-away', false) ? ' checked' : '') + ' /> Set status to Away on start</label></p>',
 					'</div>',
 				].join('')) +
@@ -4907,6 +5081,15 @@
 			if (advEl) advEl.addEventListener('change', function () { setQolPref('advancedSearch', this.checked); });
 			var hideEl = q('input[name="qol2-hideillegal"]');
 			if (hideEl) hideEl.addEventListener('change', function () { setQolPref('hideIllegalMons', this.checked); });
+			var calcRadios = root.querySelectorAll('input[name="qol2-damagecalc"]');
+			for (var ci = 0; ci < calcRadios.length; ci++) {
+				calcRadios[ci].addEventListener('change', function () {
+					if (!this.checked) return;
+					setDamageCalc(this.value);
+					var calcNameEls = root.querySelectorAll('.qol2-tb-calcname');
+					for (var cn = 0; cn < calcNameEls.length; cn++) calcNameEls[cn].textContent = getDamageCalc().phrase;
+				});
+			}
 
 			// Real radio inputs (rather than old client's three independent
 			// checkboxes) so mutual exclusivity is enforced by the browser
@@ -5658,14 +5841,30 @@
 		// ─── Teambuilder Mode ───
 		var tbMode = false, tbMunchTab = null, tbCalcTab = null, tbLastOpenedFormat = '';
 
+		// Opens whichever damage calc is picked in the Teambuilder settings
+		// as Teambuilder Mode's background tab (either client).
+		function tbOpenCalcTab() {
+			tbCalcTab = GM_openInTab(getDamageCalc().url, { active: false, insert: true });
+		}
+
+		// Picking the other calc while Teambuilder Mode is on swaps its
+		// background calc tab too, so only the picked calc stays open.
+		function setDamageCalc(id) {
+			if (!Object.prototype.hasOwnProperty.call(DAMAGE_CALCS, id) || id === getDamageCalcId()) return;
+			setQolPref('damageCalc', id);
+			if (tbMode) {
+				try { if (tbCalcTab && tbCalcTab.close) tbCalcTab.close(); } catch (e) {}
+				tbOpenCalcTab();
+			}
+		}
+
 		function tbStart() {
 			if (battleMode !== 'off') bmEnd();
 			tbMode = true;
 			tbLastOpenedFormat = '';
 			if (getQolPref('tb-away', false) && win.app) app.send('/away');
 			if (win.app) app.tryJoinRoom('teambuilder');
-			var calcUrl = 'https://nerd-of-now.github.io/NCP-VGC-Damage-Calculator/';
-			tbCalcTab = GM_openInTab(calcUrl, { active: false, insert: true });
+			tbOpenCalcTab();
 			tbWatchForFormat();
 		}
 
@@ -5723,7 +5922,7 @@
 		// ─── Teambuilder Mode (new client) ───
 		// Reuses tbMode/tbMunchTab/tbCalcTab/tbLastOpenedFormat as-is - same
 		// one-client-per-page-load reasoning as Battle Mode above. MunchStats
-		// and the NCP calc are real browser tabs either way (GM_openInTab,
+		// and the damage calc are real browser tabs either way (GM_openInTab,
 		// identical regardless of client), so the only client-specific
 		// pieces are joining the in-app Teambuilder room, finding which
 		// format is currently being edited, and the away-while-active
@@ -5734,8 +5933,7 @@
 			tbLastOpenedFormat = '';
 			if (getQolPref('tb-away', false) && win.PS) win.PS.send('/away');
 			if (win.PS) win.PS.join('teambuilder');
-			var calcUrl = 'https://nerd-of-now.github.io/NCP-VGC-Damage-Calculator/';
-			tbCalcTab = GM_openInTab(calcUrl, { active: false, insert: true });
+			tbOpenCalcTab();
 			tbWatchForFormatNewClient();
 		}
 
@@ -5803,6 +6001,41 @@
 			return text;
 		}
 
+		// Calc+Copy: opens the picked damage calc with the set(s) in a
+		// #qol2= hash for its companion script to import. Called at click
+		// time with the live sets, so edits made after the quick-links row
+		// was added (EVs, moves, item...) are included.
+		// - Nerd of Now gets the one clicked set, same payload as always.
+		// - VGC Multi Calc works with whole teams, so it gets the whole team
+		//   (max 6) with the clicked Pokemon first, since Multi Calc selects
+		//   the first Pokemon of an imported team. Champions formats keep
+		//   stat points in set.evs (max 32 each) where other formats keep
+		//   EVs, so useSpsMode tells Multi Calc which one it's reading.
+		function sendSetToDamageCalc(calcId, clickedSet, otherSets, team) {
+			var calc = DAMAGE_CALCS[calcId] || DAMAGE_CALCS.ncp;
+			var teamName = team ? (team.name || '') : '';
+			var format = team ? (team.format || '') : '';
+			var payload;
+			if (calcId === 'multicalc') {
+				var sets = [clickedSet];
+				(otherSets || []).forEach(function (s) {
+					if (s && s.species && sets.length < 6) sets.push(s);
+				});
+				payload = {
+					team: sets.map(exportSetToShowdownText).join('\n'),
+					teamName: teamName,
+					species: clickedSet.species,
+					useSpsMode: /champions/i.test(format),
+					format: format
+				};
+			} else {
+				var setExport = exportSetToShowdownText(clickedSet);
+				if (teamName) setExport = '=== ' + teamName + ' ===\n' + setExport;
+				payload = { set: setExport, teamName: teamName, species: clickedSet.species };
+			}
+			GM_openInTab(calc.url + '#qol2=' + encodeURIComponent(JSON.stringify(payload)), { active: true, insert: true });
+		}
+
 		var _qol2TbInterval = null;
 		function patchTeambuilderLinks() {
 			if (_qol2TbInterval) return;
@@ -5818,7 +6051,13 @@
 					if (menus[i].querySelector('button[name=copySet]')) { menu = menus[i]; break; }
 				}
 				if (!menu) return;
-				if (menu.parentNode && menu.parentNode.querySelector('#qol2-tb-links')) return;
+				var existingRow = menu.parentNode && menu.parentNode.querySelector('#qol2-tb-links');
+				if (existingRow) {
+					// Rebuilt when the damage calc setting changes, so the
+					// Calc+Copy button always matches the picked calc.
+					if (existingRow.getAttribute('data-qol2-calc') === getDamageCalcId()) return;
+					existingRow.parentNode.removeChild(existingRow);
+				}
 				injectQuickLinks(menu, tbRoom.curSet, tbRoom.curTeam);
 			}, 300);
 		}
@@ -5827,14 +6066,11 @@
 			var species = set.species;
 			var baseSpecies = (win.Dex && win.Dex.species) ? win.Dex.species.get(species).baseSpecies : species.split('-')[0];
 			var nameId = baseSpecies.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
-			var teamName = curTeam ? (curTeam.name || '') : '';
 			var fmt = curTeam ? (curTeam.format || '') : '';
 
 			var serebiiUrl = 'https://www.serebii.net/pokedex-champions/' + nameId + '/';
 			var munchUrl = 'https://munchstats.com/' + (fmt ? fmt + '/1760/' + encodeURIComponent(species) : '');
-			var calcUrl = 'https://nerd-of-now.github.io/NCP-VGC-Damage-Calculator/';
-			var setExport = exportSetToShowdownText(set);
-			if (teamName) setExport = '=== ' + teamName + ' ===\n' + setExport;
+			var calcId = getDamageCalcId(), calc = DAMAGE_CALCS[calcId];
 
 			// Confirmed pattern: labmaus.net/pokemon/{nationalDexNumber}
 			// (e.g. /pokemon/445 is Garchomp, matching its actual
@@ -5852,6 +6088,7 @@
 			// the panel free.
 			var wrap = document.createElement('div');
 			wrap.id = 'qol2-tb-links';
+			wrap.setAttribute('data-qol2-calc', calcId);
 			wrap.className = 'setmenu setmenu-left';
 			// .setmenu-left's native left:5px sits at the panel's raw
 			// edge, crowding the sprite/nickname area - overriding to
@@ -5860,13 +6097,13 @@
 			// right where the button-row area actually begins.
 			wrap.style.cssText = 'display:inline-flex;gap:3px;left:130px;';
 
-			function makeBtn(label, faviconUrl, onClick) {
+			function makeBtn(label, faviconUrl, onClick, iconCss) {
 				var b = document.createElement('button');
 				b.className = 'button';
 				b.style.cssText = 'font-size:9pt;padding:1px 6px;display:inline-flex;align-items:center;gap:4px;';
 				var img = document.createElement('img');
 				img.src = faviconUrl;
-				img.style.cssText = 'width:14px;height:14px;vertical-align:middle;image-rendering:auto;';
+				img.style.cssText = 'width:14px;height:14px;vertical-align:middle;image-rendering:auto;' + (iconCss || '');
 				img.onerror = function () { this.style.display = 'none'; };
 				var txt = document.createTextNode(' ' + label);
 				b.appendChild(img);
@@ -5878,14 +6115,15 @@
 			wrap.appendChild(makeBtn('Serebii', 'https://favicon.im/serebii.net', function () { GM_openInTab(serebiiUrl, { active: true, insert: true }); }));
 			wrap.appendChild(makeBtn('MunchStats', 'https://favicon.im/munchstats.com', function () { GM_openInTab(munchUrl, { active: true, insert: true }); }));
 			wrap.appendChild(makeBtn('LabMaus', 'https://favicon.im/labmaus.net', function () { GM_openInTab(labmausUrl, { active: true, insert: true }); }));
-			wrap.appendChild(makeBtn('NCP Calc+Copy', 'https://favicon.im/nimbasacitypost.com', function () {
-				var payload = encodeURIComponent(JSON.stringify({
-					set: setExport,
-					teamName: teamName,
-					species: species
-				}));
-				GM_openInTab(calcUrl + '#qol2=' + payload, { active: true, insert: true });
-			}));
+			wrap.appendChild(makeBtn(calc.button, calc.icon, function () {
+				// Live sets at click time - curSet is curSetList[curSetLoc].
+				var tbRoom = win.app && win.app.rooms && win.app.rooms['teambuilder'];
+				var list = (tbRoom && tbRoom.curSetList) || [];
+				var cur = (tbRoom && tbRoom.curSet) || set;
+				var loc = list.indexOf(cur);
+				if (loc === -1 && tbRoom) loc = tbRoom.curSetLoc;
+				sendSetToDamageCalc(calcId, cur, list.filter(function (s, i) { return i !== loc; }), (tbRoom && tbRoom.curTeam) || curTeam);
+			}, calc.iconCss));
 
 			if (menu.parentNode) menu.parentNode.insertBefore(wrap, menu);
 		}
@@ -5967,14 +6205,11 @@
 			var species = set.species;
 			var baseSpecies = (win.Dex && win.Dex.species) ? win.Dex.species.get(species).baseSpecies : species.split('-')[0];
 			var nameId = baseSpecies.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-+$/, '');
-			var teamName = curTeam ? (curTeam.name || '') : '';
 			var fmt = curTeam ? (curTeam.format || '') : '';
 
 			var serebiiUrl = 'https://www.serebii.net/pokedex-champions/' + nameId + '/';
 			var munchUrl = 'https://munchstats.com/' + (fmt ? fmt + '/1760/' + encodeURIComponent(species) : '');
-			var calcUrl = 'https://nerd-of-now.github.io/NCP-VGC-Damage-Calculator/';
-			var setExport = exportSetToShowdownText(set);
-			if (teamName) setExport = '=== ' + teamName + ' ===\n' + setExport;
+			var calcId = getDamageCalcId(), calc = DAMAGE_CALCS[calcId];
 
 			var natDexNum = (win.Dex && win.Dex.species) ? win.Dex.species.get(species).num : null;
 			var labmausUrl = natDexNum ? 'https://labmaus.net/pokemon/' + natDexNum : 'https://labmaus.net/';
@@ -5982,6 +6217,7 @@
 			var wrap = document.createElement('div');
 			wrap.id = 'qol2-tb-links';
 			wrap.setAttribute('data-qol2-species', species);
+			wrap.setAttribute('data-qol2-calc', calcId);
 			// Deliberately NOT 'setmenu setmenu-left' here (unlike
 			// injectQuickLinks above, the old-client version, where those
 			// are correct). client.css defines both classes as
@@ -6005,13 +6241,13 @@
 			// above), but tidier than letting it run wide.
 			wrap.style.cssText = 'display:inline-flex;flex-wrap:wrap;gap:3px;margin:4px 0;max-width:100%;box-sizing:border-box;';
 
-			function makeBtn(label, faviconUrl, onClick) {
+			function makeBtn(label, faviconUrl, onClick, iconCss) {
 				var b = document.createElement('button');
 				b.className = 'button';
 				b.style.cssText = 'font-size:9pt;padding:1px 6px;display:inline-flex;align-items:center;gap:4px;';
 				var img = document.createElement('img');
 				img.src = faviconUrl;
-				img.style.cssText = 'width:14px;height:14px;vertical-align:middle;image-rendering:auto;';
+				img.style.cssText = 'width:14px;height:14px;vertical-align:middle;image-rendering:auto;' + (iconCss || '');
 				img.onerror = function () { this.style.display = 'none'; };
 				var txt = document.createTextNode(' ' + label);
 				b.appendChild(img);
@@ -6023,14 +6259,20 @@
 			wrap.appendChild(makeBtn('Serebii', 'https://favicon.im/serebii.net', function () { GM_openInTab(serebiiUrl, { active: true, insert: true }); }));
 			wrap.appendChild(makeBtn('MunchStats', 'https://favicon.im/munchstats.com', function () { GM_openInTab(munchUrl, { active: true, insert: true }); }));
 			wrap.appendChild(makeBtn('LabMaus', 'https://favicon.im/labmaus.net', function () { GM_openInTab(labmausUrl, { active: true, insert: true }); }));
-			wrap.appendChild(makeBtn('NCP Calc+Copy', 'https://favicon.im/nimbasacitypost.com', function () {
-				var payload = encodeURIComponent(JSON.stringify({
-					set: setExport,
-					teamName: teamName,
-					species: species
-				}));
-				GM_openInTab(calcUrl + '#qol2=' + payload, { active: true, insert: true });
-			}));
+			wrap.appendChild(makeBtn(calc.button, calc.icon, function () {
+				// Live sets at click time, found through this row's own team
+				// room and .set-form (Preact can reuse a .set-form for another
+				// slot, and editor.sets can be replaced wholesale by an import).
+				var roomEl = wrap.closest('[id^="room-team-"]');
+				var room = (roomEl && win.PS && win.PS.rooms && win.PS.rooms[roomEl.id.slice(5)]) || (win.PS && win.PS.room);
+				var sets = (room && room.editor && room.editor.sets) || [];
+				var formEl = wrap.closest('.set-form[data-set-index]');
+				var idx = formEl ? parseInt(formEl.getAttribute('data-set-index'), 10) : NaN;
+				if (isNaN(idx)) idx = sets.indexOf(set);
+				var cur = (sets[idx] && sets[idx].species) ? sets[idx] : set;
+				var team = (room && typeof room.getTeam === 'function') ? room.getTeam() : curTeam;
+				sendSetToDamageCalc(calcId, cur, sets.filter(function (s, i) { return i !== idx; }), team);
+			}, calc.iconCss));
 
 			// Anchored after the nickname field (the last thing rendered
 			// inside .set-form) rather than trying to sit inline with the
@@ -6086,7 +6328,10 @@
 						// different/empty slot is now focused), so a links row
 						// built for the PREVIOUS species can linger here even
 						// though it's now wrong (or the slot is now empty).
-						if (!set || !set.species || existing.getAttribute('data-qol2-species') !== set.species) {
+						// Also rebuilt when the damage calc setting changes,
+						// so Calc+Copy always matches the picked calc.
+						if (!set || !set.species || existing.getAttribute('data-qol2-species') !== set.species ||
+							existing.getAttribute('data-qol2-calc') !== getDamageCalcId()) {
 							existing.remove();
 							existing = null;
 						}
@@ -7486,5 +7731,5 @@
 		scan(document.body);
 	})();
 
-	console.log('[Showdown Suite] v1.5.15 (build: newclient-qol24) loaded - Music, QoL, Move to Folder, Battle Update, OTS Pokepaste Modifier, Text Size, Rainbow Buttons.');
+	console.log('[Showdown Suite] v1.5.19 (build: newclient-qol28) loaded - Music, QoL, Move to Folder, Battle Update, OTS Pokepaste Modifier, Text Size, Rainbow Buttons.');
 })();
