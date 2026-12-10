@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Showdown Suite (Merged)
 // @namespace    showdown-qol-suite
-// @version      1.5.19
+// @version      1.5.20
 // @description  All-in-one: custom music player, QoL shortcuts/avatar/room filter, teambuilder folders, battle/replay/OTS tools, OTS Pokepaste export modifier, adjustable text size, rainbow menu buttons.
 // @author       Volcano08
 // @match        https://play.pokemonshowdown.com/*
@@ -1228,7 +1228,13 @@
 			}
 
 			if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-				var hasContent = tag === 'textarea' && document.activeElement.value.length > 0;
+				// On the new client the chat box and the Import/Export team
+				// box are contenteditable <pre>s, not <textarea>s. An empty one
+				// holds just "\n", the same test Showdown's own arrow-key code
+				// uses, so a non-empty one keeps the arrow keys like a textarea.
+				var editableText = document.activeElement.isContentEditable ? (document.activeElement.textContent || '') : '';
+				var hasContent = (tag === 'textarea' && document.activeElement.value.length > 0) ||
+					(editableText !== '' && editableText !== '\n');
 				// Being focused on a text-type input at all (like the
 				// Pokemon search box) should take priority for cursor
 				// movement, regardless of whether it currently has
@@ -7403,7 +7409,12 @@
 
 		function submitPokepasteNew(team, text, isOTS) {
 			if (!text || !text.trim()) {
-				if (win.PS && win.PS.alert) win.PS.alert('Add a Pokémon to your team before uploading it!');
+				// Opened once the click is over: Showdown closes any popup that
+				// opens during a click when that click reaches its own click
+				// handler, so calling alert directly here closed it at once.
+				if (win.PS && win.PS.alert) {
+					setTimeout(function () { win.PS.alert('Add a Pokémon to your team before uploading it!'); }, 0);
+				}
 				return;
 			}
 			var form = qolPokepasteFormNew();
@@ -7417,10 +7428,24 @@
 			form.submit();
 		}
 
+		// The Import/Export box used to be a <textarea>. Showdown has since
+		// made it a contenteditable <pre> run by its MiniEdit editor (for the
+		// syntax highlighting), which has no .value. This reads it the way
+		// Showdown's own TeamTextbox.getValue() does: the textarea's value, or
+		// the box's textContent minus the one trailing newline MiniEdit adds.
+		// The .heighttester box next to it is a hidden copy used for sizing.
+		function readTeamTextbox(teamEditorText) {
+			var box = teamEditorText && teamEditorText.querySelector('.teamtextbox:not(.heighttester)');
+			if (!box) return '';
+			if (typeof box.value === 'string') return box.value;
+			var text = box.textContent || '';
+			return text.charAt(text.length - 1) === '\n' ? text.slice(0, -1) : text;
+		}
+
 		// Anchored to .teameditor-text's previous sibling <p> (confirmed
 		// directly from battle-team-editor.tsx's TeamTextbox.render(): the
 		// lone [Copy] button's <p> is always immediately followed by
-		// <div class="teameditor-text"><textarea class="teamtextbox">...)
+		// <div class="teameditor-text">, which holds the team text box)
 		// rather than any class on the [Copy] button itself, which is just
 		// a bare "button" - far too generic to match on safely. Presence
 		// of .teameditor-text also doubles as "the Import/Export sub-tab
@@ -7458,12 +7483,19 @@
 
 			var plainBtn = makeBtn('Upload to PokePaste');
 			plainBtn.addEventListener('click', function () {
-				// Reads the textarea's live DOM value directly, same as the
-				// native [Copy] button (copyAll) does - whatever's on screen,
-				// including any in-progress manual edits, is exactly what
-				// gets uploaded.
-				var textarea = teamEditorText.querySelector('.teamtextbox');
-				submitPokepasteNew(team, textarea ? textarea.value : '', false);
+				// Uploads what's in the Import/Export box when you click, same
+				// as Showdown's own [Copy] button, so edits you're still making
+				// are included. The box is found again on each click because
+				// Showdown can redraw it. If it can't be read, the team editor's
+				// own export of the team is used instead.
+				var textEl = p.nextElementSibling;
+				if (!textEl || !textEl.classList.contains('teameditor-text')) textEl = roomEl.querySelector('.teameditor-text');
+				var text = readTeamTextbox(textEl);
+				var ed = room.editor || editor;
+				if (!text.trim() && ed && typeof ed.export === 'function') {
+					try { text = ed.export(true) || ''; } catch (e) {}
+				}
+				submitPokepasteNew(team, text, false);
 			});
 			p.appendChild(plainBtn);
 
@@ -7731,5 +7763,5 @@
 		scan(document.body);
 	})();
 
-	console.log('[Showdown Suite] v1.5.19 (build: newclient-qol28) loaded - Music, QoL, Move to Folder, Battle Update, OTS Pokepaste Modifier, Text Size, Rainbow Buttons.');
+	console.log('[Showdown Suite] v1.5.20 (build: newclient-qol29) loaded - Music, QoL, Move to Folder, Battle Update, OTS Pokepaste Modifier, Text Size, Rainbow Buttons.');
 })();
