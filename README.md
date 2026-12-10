@@ -51,7 +51,7 @@ You pick which calc the button goes to in Showdown, under Options → Teambuilde
 Open your browser console (F12) on Pokemon Showdown. You should see:
 
 ```
-[Showdown Suite] v1.5.19 (build: newclient-qol28) loaded - Music, QoL, Move to Folder, Battle Update, OTS Pokepaste Modifier, Text Size, Rainbow Buttons.
+[Showdown Suite] v1.5.20 (build: newclient-qol29) loaded - Music, QoL, Move to Folder, Battle Update, OTS Pokepaste Modifier, Text Size, Rainbow Buttons.
 ```
 
 On the NCP calculator's page, you should see:
