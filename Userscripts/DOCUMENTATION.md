@@ -44,18 +44,41 @@ What every feature in these three scripts does. For installation and configurati
 
 ### Advanced Teambuilder Search
 
-Adds boolean logic and stat filters to the Pokémon search box in Teambuilder and the Pokédex browser.
+Replaces the Pokémon list in the Teambuilder with a filter panel. It works on both the old and new Showdown layouts, and the ability, move and item lists stay as they were. The panel is Showdown Advanced Search by Cxlys, built into the suite (see Credits).
 
-- Combine terms with `&&` (and), `||` (or) and `!` (not), and group them with parentheses: `water && !flying`, `(steel || rock) && spe>100`.
-- Stat comparisons for any of the six base stats: `spe>100`, `atk>=125`, `def<80`, `spa=90`, etc.
-- Mix abilities, types and moves in one expression. `water && fake out` finds Water-types that can learn Fake Out.
-- Multi-word ability and move names work as single terms (`clear body`, `fake out`) without needing quotes.
-- Type "Mega" or "Gmax" as a separate term to show only those forms: `mega` by itself, or `fire && mega` for Mega Fire-types.
-- Clicking one of Showdown's suggestions (a type, ability or move) adds it to your query without searching yet, so you can keep adding terms. Autocomplete works on every term you type, including the ones after the first. Clicking a Pokémon name works as usual.
-- Press Enter to commit the whole expression as a filter chip, same as a native Showdown filter.
-- A plain search with no special syntax, like a single name, is left to Showdown's regular search.
-- Toggle in Options → Teambuilder → **"Use advanced Teambuilder search"** (on by default). Turning it off brings back Showdown's default search.
-- **"Hide Pokémon illegal in the current format from advanced search results"** (Options → Teambuilder, off by default): removes anything that's illegal in the format you have selected. Searching `drizzle` in a format where Kyogre is banned won't show Kyogre. It works on plain searches too, and updates when you switch formats.
+The **Advanced search** tab has:
+
+- **Name** matches part of a name. Typing in Showdown's search box fills it in, and the arrow keys and Enter still pick from the results.
+- **Types**, **Abilities** and **Moves** open dropdowns with a filter box. Left-click an entry to require it (✓) and right-click to exclude it (✗). Repeat the same click to clear it. **Match ALL** is the default, and its button switches to **Match ANY**.
+- **Show** is the same kind of dropdown, filled with flags: Legendary, Mythical, Mega, Can Mega Evolve, NFE, Little Cup, Paradox, Gigantamax, Required item and Regional form. Left-click shows only Pokémon with that flag, and right-click hides them. Your picks show up as buttons beside it, and each button removes its pick.
+- **Tier** is a range, with one list for the highest tier you want and one for the lowest. Illegal and CAP aren't ranked, so they aren't offered, and NFE and Little Cup are Show flags instead.
+- **Base stats** are two-handle sliders for HP, Atk, Def, SpA, SpD, Spe and BST. For an exact value, click the number and type it.
+- Uncheck **Group by tier** for one flat list.
+- Column headings sort the results. A second click reverses the order and a third removes the sort.
+- Most rows have their own reset button, and **Reset All** at the top clears every filter.
+
+On the **Syntax search** tab you type a query and press Enter. Spaces mean "and". Use `or` for either, brackets to group, and `-` or `not` to exclude.
+
+| Query | Finds |
+|---|---|
+| `t:fire spe>=100` | Fire-types with at least 100 base Speed |
+| `m:"trick room" spe<=40` | Slow Trick Room users |
+| `a:drizzle or a:drought` | Pokémon with either weather ability |
+| `is:legendary -t:dragon sort:-spe` | Legendaries that aren't Dragon-types, slowest first |
+| `t:psychic (m:tailwind or m:"trick room") sort:spa group:none` | Psychic-types that learn Tailwind or Trick Room, in one flat list with the highest Sp. Atk first |
+
+The **?** button next to the box lists every term, including egg group, color, gender, generation, weight, height and tier. A term the search can't read is listed under the box and skipped, and the rest of the query still runs.
+
+The clipboard button at the top copies your search as a syntax query, from either tab. The magnifier button next to it opens the panel's info and **Settings**. There you pick which built-in Show flags are listed and add flags of your own. A flag is a name plus a syntax query. It appears in the Show dropdown and works in queries as `is:name`. On the new layout, a checkbox decides whether Showdown's search box stays above the list. Everything in Settings is remembered across reloads.
+
+Two switches in Options → Teambuilder control the search:
+
+- **"Use advanced Teambuilder search (filter panel and syntax search)"** is on by default. Turn it off and the regular list comes straight back.
+- **"Hide Pokémon illegal in the current format from advanced search results"** is off by default. It hides anything Showdown tiers as Illegal or Unreleased in the format of the team you're editing, and the "N of M Pokémon" count only counts what's left.
+
+Filters stay while the page is open, including when you move on to the next Pokémon. Only the Name field empties. Nothing survives a reload.
+
+If the standalone Showdown Advanced Search userscript is installed too, remove it. Whichever copy loads first takes over and the other stands down.
 
 ### Battle Update
 
@@ -123,3 +146,9 @@ Works together with the "Multi Calc+Copy" button, which the quick-links show in 
 - The team is saved in Multi Calc under your Showdown team's name, with the Pokémon you clicked selected. Every click saves a new copy, even if the team is already there.
 - Champions teams use Multi Calc's stat point mode. Teams from other formats use EVs.
 - A message in the top-right corner of the page tells you whether the import worked. Multi Calc skips the whole team if any Pokémon, move, item or ability isn't in its data, or if a Pokémon's stat points go over 32 in a stat or 66 in total.
+
+---
+
+## Credits
+
+The Advanced Teambuilder Search is [Showdown Advanced Search](https://github.com/Cxlys/pokemon-showdown-advanced-search) v1.1.2 by Cxlys (rue.swarm), used under the MIT license. The copy inside the suite runs on the page's own window and follows the two Options switches above, with a couple of spacing fixes for the quick-links buttons. The license text is in the suite's source, above the search code.
